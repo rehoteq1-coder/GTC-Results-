@@ -550,6 +550,27 @@ select option{background:var(--deep);}
     </div>
   </div>
 
+  <!-- UNDO RECENT PROMOTION -->
+  <div class="panel" id="promo-undo-panel">
+    <div class="panel-title">&#x21A9;&#xFE0F; <span>Undo Recent Promotion</span> &mdash; Safety Net</div>
+    <p class="text-muted mb1">Clicked &quot;Apply &amp; Move Students Now&quot; by mistake? This scans every promotion decision made recently, in the class lists and in the archived graduates, and puts the affected students back in their original class. Results, subjects and report cards are not touched.</p>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Look back</label>
+        <select id="undo-window">
+          <option value="24" selected>Last 24 hours</option>
+          <option value="72">Last 3 days</option>
+          <option value="168">Last 7 days</option>
+        </select>
+      </div>
+    </div>
+    <div class="flex-end" style="margin-bottom:1rem;">
+      <button class="btn btn-ghost" onclick="scanRecentPromotions()">&#x1F50D; Scan for Recent Promotion Actions</button>
+      <button class="btn btn-danger" id="undo-promo-btn" style="display:none;" onclick="undoSelectedPromotions()">&#x21A9;&#xFE0F; Undo Selected</button>
+    </div>
+    <div id="undo-promo-list"><p class="text-muted" style="font-size:0.85rem;">Click &quot;Scan for Recent Promotion Actions&quot; to list what can be undone.</p></div>
+  </div>
+
   <!-- COMPILED PROMOTION LISTS -->
   <div class="panel" id="promo-compiled-panel">
     <div class="panel-title">📑 Compiled <span>Promotion Lists</span> — Per Department & Class</div>
@@ -2090,6 +2111,113 @@ function applyPromotionDecisions(){
 }
 
 // ================================================================
+// ================================================================
+// UNDO RECENT PROMOTION (safety net)
+// ================================================================
+let _UNDO_ITEMS = [];
+function scanRecentPromotions(){
+  if(!DB_REF){ toast('Not connected to Firebase \u2014 check your connection and reload the page', false); return; }
+  const sel = document.getElementById('undo-window');
+  const hours = sel ? (parseInt(sel.value) || 24) : 24;
+  const cutoff = Date.now() - hours * 3600 * 1000;
+  _UNDO_ITEMS = [];
+  const students = getStudents();
+  students.forEach(st => {
+    const hist = st.promotionHistory || {};
+    Object.keys(hist).forEach(k => {
+      const d = hist[k];
+      if(d && d.decidedAt && new Date(d.decidedAt).getTime() >= cutoff && d.status && d.status !== 'repeat' && d.status !== 'repeat_exam'){
+        _UNDO_ITEMS.push({ type:'move', st, key:k, dec:d });
+      }
+    });
+  });
+  DB_REF.child('archived').once('value', snap => {
+    const arch = snap.val() || {};
+    Object.keys(arch).forEach(year => {
+      Object.keys(arch[year] || {}).forEach(id => {
+        const e = arch[year][id];
+        if(!e) return;
+        const st = e.student || {};
+        let hit = false, key = null, dec = null;
+        const hist = st.promotionHistory || {};
+        Object.keys(hist).forEach(k => {
+          const d = hist[k];
+          if(d && d.decidedAt && new Date(d.decidedAt).getTime() >= cutoff && d.toLevel === 'Graduated'){ hit = true; key = k; dec = d; }
+        });
+        if(!hit && e.archivedAt && new Date(e.archivedAt).getTime() >= cutoff){ hit = true; }
+        if(hit) _UNDO_ITEMS.push({ type:'archive', year, id, entry:e, key, dec });
+      });
+    });
+    renderUndoList(hours);
+  }, err => {
+    console.error('archive read failed', err);
+    renderUndoList(hours);
+  });
+}
+function renderUndoList(hours){
+  const box = document.getElementById('undo-promo-list');
+  const btn = document.getElementById('undo-promo-btn');
+  if(!_UNDO_ITEMS.length){
+    if(btn) btn.style.display = 'none';
+    if(box) box.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">No promotion decisions found in the last ' + hours + ' hours. Nothing to undo. \u2705</p>';
+    return;
+  }
+  const rows = _UNDO_ITEMS.map((it, i) => {
+    let label, detail;
+    if(it.type === 'move'){
+      label = (it.st.name || it.st.reg);
+      detail = it.dec.fromLevel + ' \u2192 ' + it.dec.toLevel + (it.dec.status === 'trial' ? ' (promoted on trial)' : ' (promoted)') + ' \u2014 ' + new Date(it.dec.decidedAt).toLocaleString();
+    } else {
+      label = (it.entry.student && it.entry.student.name ? it.entry.student.name : 'Student ' + it.id) + (it.entry.student && it.entry.student.reg ? ' (' + it.entry.student.reg + ')' : '');
+      detail = 'archived under ' + it.year + ' (graduated) \u2014 ' + (it.entry.archivedAt ? new Date(it.entry.archivedAt).toLocaleString() : '');
+    }
+    return '<label style="display:flex;align-items:flex-start;gap:0.5rem;padding:0.5rem;border:1px solid rgba(255,255,255,0.08);border-radius:8px;margin-bottom:0.4rem;font-size:0.83rem;cursor:pointer;">' +
+      '<input type="checkbox" class="undo-item" data-idx="' + i + '" checked style="margin-top:0.2rem;"/>' +
+      '<span><strong>' + label + '</strong><br/><span style="color:#9ca3af;">' + detail + '</span></span></label>';
+  }).join('');
+  if(btn) btn.style.display = 'inline-flex';
+  box.innerHTML = '<p style="color:var(--gold);font-weight:600;margin-bottom:0.6rem;">Found ' + _UNDO_ITEMS.length + ' recent promotion action(s). Untick anything you want to keep.</p>' + rows;
+}
+function undoSelectedPromotions(){
+  if(!DB_REF){ toast('Not connected to Firebase', false); return; }
+  const boxes = [...document.querySelectorAll('.undo-item')].filter(b => b.checked);
+  if(!boxes.length){ toast('Nothing selected', false); return; }
+  const chosen = boxes.map(b => _UNDO_ITEMS[parseInt(b.dataset.idx)]).filter(Boolean);
+  if(!chosen.length){ toast('Nothing selected', false); return; }
+  const students = getStudents();
+  const lines = chosen.map(it => it.type === 'move'
+    ? ((it.st.name || it.st.reg) + ' back to ' + it.dec.fromLevel)
+    : (((it.entry.student && it.entry.student.name) || 'Student') + ' restored from archive'));
+  if(!confirm('Undo ' + chosen.length + ' promotion action(s)?\n\n' + lines.join('\n') + '\n\nEach student returns to their original class and the promotion note is removed from their record.')) return;
+  const batch = {};
+  chosen.forEach(it => {
+    if(it.type === 'move'){
+      const st = students.find(s => s.id === it.st.id) || it.st;
+      const hist = { ...(st.promotionHistory || {}) };
+      delete hist[it.key];
+      batch['students/' + it.st.id] = { ...st, level: it.dec.fromLevel, promotionHistory: hist };
+    } else {
+      const st = { ...(it.entry.student || {}) };
+      const hist = { ...(st.promotionHistory || {}) };
+      if(it.key) delete hist[it.key];
+      const restoreLevel = (it.dec && it.dec.fromLevel) ? it.dec.fromLevel : (st.level || 'NTC 3');
+      batch['students/' + it.id] = { ...st, level: restoreLevel, promotionHistory: hist };
+      batch['archived/' + it.year + '/' + it.id] = null;
+    }
+  });
+  DB_REF.update(batch).then(() => {
+    toast('\u2705 Undone: ' + chosen.length + ' student(s) returned to their original class');
+    _UNDO_ITEMS = [];
+    const btn = document.getElementById('undo-promo-btn');
+    if(btn) btn.style.display = 'none';
+    const box = document.getElementById('undo-promo-list');
+    if(box) box.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">Undo complete. \u2705 Click Scan again to verify, or use the Compiled Promotion Lists below.</p>';
+    renderAdminStats();
+    loadPromotionGroup();
+    if(typeof renderArchivedStudents === 'function') renderArchivedStudents();
+  }).catch(e => toast('Error undoing: ' + e.message, false));
+}
+
 // COMPILED PROMOTION LISTS - NEW FEATURE
 // ================================================================
 let _LAST_PROMO_LISTS = null;
