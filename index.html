@@ -571,6 +571,31 @@ select option{background:var(--deep);}
     <div id="undo-promo-list"><p class="text-muted" style="font-size:0.85rem;">Click &quot;Scan for Recent Promotion Actions&quot; to list what can be undone.</p></div>
   </div>
 
+  <!-- MOVE STUDENTS BETWEEN CLASSES -->
+  <div class="panel" id="reclassify-panel">
+    <div class="panel-title">&#x1F501; <span>Move Students Between Classes</span> &mdash; Manual Fix</div>
+    <p class="text-muted mb1">If a promotion was applied by mistake and the Undo scan finds nothing (older versions did not record promotion notes), use this to move students back directly. Pick the class they are sitting in now and the class they should be in, list them, untick any that genuinely belong where they are, then move.</p>
+    <div class="form-grid">
+      <div class="form-group">
+        <label>Department</label>
+        <select id="rc-dept"><option value="">All Departments</option></select>
+      </div>
+      <div class="form-group">
+        <label>They are currently in</label>
+        <select id="rc-from"><option>NTC 1</option><option>NTC 2</option><option>NTC 3</option></select>
+      </div>
+      <div class="form-group">
+        <label>They should be in</label>
+        <select id="rc-to"><option>NTC 1</option><option>NTC 2</option><option>NTC 3</option></select>
+      </div>
+    </div>
+    <div class="flex-end" style="margin-bottom:1rem;">
+      <button class="btn btn-ghost" onclick="listReclassifyStudents()">&#x1F4CB; List Students</button>
+      <button class="btn btn-danger" id="rc-move-btn" style="display:none;" onclick="moveReclassifiedStudents()">&#x1F501; Move Selected</button>
+    </div>
+    <div id="rc-list"><p class="text-muted" style="font-size:0.85rem;">Set the classes and click "List Students".</p></div>
+  </div>
+
   <!-- COMPILED PROMOTION LISTS -->
   <div class="panel" id="promo-compiled-panel">
     <div class="panel-title">📑 Compiled <span>Promotion Lists</span> — Per Department & Class</div>
@@ -1318,7 +1343,7 @@ function showSection(id,btn){
   if(id==='teacher') renderTeacherDepts();
   if(id==='results'){ populateResultFilters(); syncSettingsToFilters(); searchResults(); }
   if(id==='teacher'){ syncSettingsToFilters(); }
-  if(id==='admin'){ renderAdminStats(); renderAdminResults(); populateAdminFilters(); renderHodPwGrid(); populateLgDepts(); populatePromoFilters(); syncCredsFromFirebase(); populateArchiveFilters(); renderArchivedStudents(); }
+  if(id==='admin'){ renderAdminStats(); renderAdminResults(); populateAdminFilters(); renderHodPwGrid(); populateLgDepts(); populatePromoFilters(); populateReclassifyFilters(); syncCredsFromFirebase(); populateArchiveFilters(); renderArchivedStudents(); }
 }
 
 // ================================================================
@@ -2216,6 +2241,60 @@ function undoSelectedPromotions(){
     loadPromotionGroup();
     if(typeof renderArchivedStudents === 'function') renderArchivedStudents();
   }).catch(e => toast('Error undoing: ' + e.message, false));
+}
+
+// ================================================================
+// MOVE STUDENTS BETWEEN CLASSES (manual reclassify)
+// ================================================================
+function populateReclassifyFilters(){
+  const sel = document.getElementById('rc-dept');
+  if(!sel) return;
+  sel.innerHTML = '<option value="">All Departments</option>' + DEPARTMENTS.map(d => `<option value="${d.id}">${d.icon} ${d.name}</option>`).join('');
+}
+function listReclassifyStudents(){
+  const dept = document.getElementById('rc-dept').value;
+  const from = document.getElementById('rc-from').value;
+  const to = document.getElementById('rc-to').value;
+  const btn = document.getElementById('rc-move-btn');
+  const box = document.getElementById('rc-list');
+  if(from === to){ toast('Pick two different classes', false); return; }
+  const students = getStudents().filter(s => s.level === from && (!dept || s.dept === dept));
+  if(!students.length){
+    btn.style.display = 'none';
+    box.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">No students found in ' + from + (dept ? ' in that department' : '') + '. \u2705</p>';
+    return;
+  }
+  _RC_FROM = from;
+  const rows = students.map(s =>
+    '<label style="display:flex;align-items:flex-start;gap:0.5rem;padding:0.5rem;border:1px solid rgba(255,255,255,0.08);border-radius:8px;margin-bottom:0.4rem;font-size:0.83rem;cursor:pointer;">' +
+    '<input type="checkbox" class="rc-item" data-id="' + s.id + '" checked style="margin-top:0.2rem;"/>' +
+    '<span><strong>' + (s.name || s.reg) + '</strong>' + (s.reg ? ' (' + s.reg + ')' : '') + '<br/><span style="color:#9ca3af;">' + getDeptName(s.dept) + ' \u2014 currently ' + s.level + '</span></span></label>'
+  ).join('');
+  btn.style.display = 'inline-flex';
+  box.innerHTML = '<p style="color:var(--gold);font-weight:600;margin-bottom:0.6rem;">Found ' + students.length + ' student(s) in ' + from + '. Untick anyone that should stay put.</p>' + rows;
+}
+let _RC_FROM = '';
+function moveReclassifiedStudents(){
+  if(!DB_REF){ toast('Not connected to Firebase \u2014 check your connection and reload the page', false); return; }
+  const to = document.getElementById('rc-to').value;
+  const boxes = [...document.querySelectorAll('.rc-item')].filter(b => b.checked);
+  if(!boxes.length){ toast('Nothing selected', false); return; }
+  const students = getStudents();
+  const chosen = boxes.map(b => students.find(s => s.id === b.dataset.id)).filter(Boolean);
+  if(!chosen.length){ toast('Nothing selected', false); return; }
+  const lines = chosen.map(s => (s.name || s.reg) + ': ' + s.level + ' \u2192 ' + to);
+  if(!confirm('Move ' + chosen.length + ' student(s) to ' + to + '?\n\n' + lines.join('\n'))) return;
+  const batch = {};
+  chosen.forEach(s => { batch['students/' + s.id] = { ...s, level: to }; });
+  DB_REF.update(batch).then(() => {
+    toast('\u2705 Moved ' + chosen.length + ' student(s) to ' + to);
+    const btn = document.getElementById('rc-move-btn');
+    if(btn) btn.style.display = 'none';
+    const box = document.getElementById('rc-list');
+    if(box) box.innerHTML = '<p class="text-muted" style="font-size:0.85rem;">Done. \u2705 List again to verify, or use the Compiled Promotion Lists below.</p>';
+    renderAdminStats();
+    if(typeof renderArchivedStudents === 'function') renderArchivedStudents();
+  }).catch(e => toast('Error moving students: ' + e.message, false));
 }
 
 // COMPILED PROMOTION LISTS - NEW FEATURE
