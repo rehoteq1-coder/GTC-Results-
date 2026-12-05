@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gtc-results-v9';
+const CACHE_NAME = 'gtc-results-v10';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -32,7 +32,7 @@ self.addEventListener('activate', event => {
   self.clients.claim();
 });
 
-// ── Fetch: network-first for Firebase, cache-first for static ─────────────
+// ── Fetch: network-first for Firebase and app pages, cache-first for static ──
 self.addEventListener('fetch', event => {
   const url = event.request.url;
 
@@ -42,7 +42,22 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Cache-first for everything else (app shell)
+  // App pages: network-first so everyone gets the latest version on open,
+  // falling back to the cache when offline.
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request).then(response => {
+        if (response && response.status === 200) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        }
+        return response;
+      }).catch(() => caches.match(event.request).then(m => m || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // Cache-first for everything else (fonts, CDN, icons)
   event.respondWith(
     caches.match(event.request).then(cached => {
       if (cached) return cached;
@@ -54,4 +69,9 @@ self.addEventListener('fetch', event => {
       }).catch(() => caches.match('./index.html'));
     })
   );
+});
+
+// ── Message: let the page trigger immediate activation of a new version ──
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });

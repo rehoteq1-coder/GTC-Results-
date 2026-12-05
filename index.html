@@ -2871,9 +2871,41 @@ populateResultFilters();
 
 <script>
   if('serviceWorker' in navigator){
-    window.addEventListener('load', ()=>{
+    let _swRefreshing = false;
+    function showUpdateBanner(){
+      if(document.getElementById('sw-update-banner')) return;
+      const b=document.createElement('button');
+      b.id='sw-update-banner';
+      b.style.cssText='position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:99999;background:#4ade80;color:#0a0f2c;font-weight:700;font-size:0.9rem;border:none;border-radius:999px;padding:0.7rem 1.4rem;box-shadow:0 6px 24px rgba(0,0,0,0.45);cursor:pointer;';
+      b.textContent='\ud83d\udd04 New version available. Tap to update';
+      b.onclick=()=>{
+        navigator.serviceWorker.getRegistration().then(reg=>{
+          const w=(reg&&(reg.waiting||reg.installing))||null;
+          if(w){ w.postMessage({type:'SKIP_WAITING'}); }
+          else if(reg){ reg.update().catch(()=>{}); }
+        });
+        setTimeout(()=>{ if(!_swRefreshing){ _swRefreshing=true; location.reload(); } },800);
+      };
+      document.body.appendChild(b);
+    }
+    navigator.serviceWorker.addEventListener('controllerchange',()=>{
+      if(_swRefreshing) return;
+      _swRefreshing=true;
+      location.reload();
+    });
+    window.addEventListener('load',()=>{
       navigator.serviceWorker.register('sw.js')
-        .then(r => console.log('SW registered:', r.scope))
+        .then(r=>{
+          console.log('SW registered:', r.scope);
+          if(r.waiting && navigator.serviceWorker.controller) showUpdateBanner();
+          r.addEventListener('updatefound',()=>{
+            const nw=r.installing;
+            if(!nw) return;
+            nw.addEventListener('statechange',()=>{
+              if(nw.state==='installed' && navigator.serviceWorker.controller) showUpdateBanner();
+            });
+          });
+        })
         .catch(e => console.log('SW error:', e));
     });
   }
