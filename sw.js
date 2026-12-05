@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gtc-results-v11';
+const CACHE_NAME = 'gtc-results-v12';
 const STATIC_ASSETS = [
   './',
   './index.html',
